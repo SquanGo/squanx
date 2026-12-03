@@ -25,6 +25,11 @@ const AppState = {
     timerElapsed: 0,
     holdStart: 0,
     removeLastConsumedKey: '',
+    drillPoolByAlgset: {}, // Cases selected when the drill started: { algsetName: [{ _path }] }
+    drillTimes: [], // Seconds of the cases solved in the current drill
+    drillLast: null, // Last case removed by the drill (for "Undo last")
+    drillComplete: false,
+    drillSummary: '', // e.g. "72 cases · avg 2.96s", shown in place of the scramble when the drill ends
     trainingJSONs: {}, // Multiple training JSONs: { name: data }
     trainingJSONMetadata: {}, // Root-level controls and import metadata by algset name.
     activeTrainingJSON: null, // Currently selected training JSON
@@ -37,7 +42,15 @@ const AppState = {
         visualizationSize: 200,
         theme: 'dark', // 'light' or 'dark'
         startingCueDuration: 0.2, // Duration in seconds (0.0 to 0.5)
-        caseIconMode: 'both' // none, top, bottom, both
+        caseIconMode: 'both', // none, top, bottom, both
+        drillMode: false, // Drill: each case disappears from the selection once solved
+        stackmatEnabled: false, // Read a Stackmat timer through the audio input
+        stackmatDeviceId: '', // Preferred audio input device ('' = browser default)
+        statsLights: true, // Traffic light = consistency of each case (std-dev of the last solves)
+        lightGreenSd: 0.3, // Std-dev (s) at or below this = green
+        lightRedSd: 0.6, // Std-dev (s) above this = red (in between = yellow)
+        statsSort: 'slowest', // slowest | fastest | consistency | solves | name
+        statsBar: 'all' // all | solved | flipped | split: how solves are counted by bar state
     }
 };
 
@@ -517,6 +530,7 @@ function activateTrainingJSON(name, options = {}) {
     } else {
         AppState.selectedCases = selectAllWhenMissing ? buildSelectedCasesForAlgset(name) : [];
     }
+    reconcileDrillForActiveAlgset();
     saveTrainingJSONs();
     saveSelectedCases();
     return true;
@@ -682,6 +696,8 @@ function saveCaseIconModes() {
 function loadSettings() {
     const settings = readLocalJSON('sq1Settings', null);
     if (settings) AppState.settings = { ...AppState.settings, ...settings };
+    const pools = readLocalJSON('sq1DrillPools', null);
+    if (pools && typeof pools === 'object') AppState.drillPoolByAlgset = pools;
 }
 
 // Save settings to localStorage
@@ -697,6 +713,7 @@ function applyTheme() {
 // Initialize app
 async function initApp() {
     loadSettings();
+    if (AppState.settings.stackmatEnabled) void startStackmat();
     const persisted = await loadLargeValues();
     loadTrainingJSONs(persisted);
     await loadDevelopingJSONs(persisted);
@@ -751,6 +768,7 @@ function getSelectedCaseKey(item) {
 }
 
 function canRemoveLastSolve() {
+    if (AppState.settings.drillMode) return Boolean(AppState.drillLast);
     const key = getScrambleCaseKey(AppState.previousScramble);
     return Boolean(key)
         && AppState.removeLastConsumedKey !== key
@@ -760,6 +778,8 @@ function canRemoveLastSolve() {
 function trainerIconSprite() {
     return `
         <svg aria-hidden="true" style="display:none">
+            <symbol id="rail-icon-drill" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+            <symbol id="rail-icon-stats" viewBox="0 0 24 24"><line x1="6" y1="20" x2="6" y2="11"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="18" y1="20" x2="18" y2="14"/></symbol>
             <symbol id="rail-icon-cases" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
             <symbol id="rail-icon-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1 .9-1 1.7"/><line x1="12" y1="17" x2="12" y2="17"/></symbol>
             <symbol id="rail-icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09A1.65 1.65 0 0 0 19.4 15z"/></symbol>
@@ -772,9 +792,9 @@ function trainerIconSprite() {
     `;
 }
 
-function railButton(action, icon, label) {
+function railButton(action, icon, label, active = false) {
     return `
-        <button class="rail-btn" data-action="${action}" data-tip="${label}" aria-label="${label}">
+        <button class="rail-btn${active ? ' active' : ''}" data-action="${action}" data-tip="${label}" aria-label="${label}">
             <span class="rail-btn-icon">
                 <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#${icon}"/></svg>
             </span>
@@ -788,9 +808,12 @@ function renderApp() {
     const app = document.getElementById('app');
     const hasActiveAlgset = Boolean(AppState.activeTrainingJSON);
     const hasSelectedCases = AppState.selectedCases.length > 0;
+    const drillDone = hasActiveAlgset && !hasSelectedCases && AppState.settings.drillMode && AppState.drillComplete;
     const scramblePrompt = !hasActiveAlgset
         ? 'Select algset to train'
-        : !hasSelectedCases
+        : drillDone
+            ? `Drill complete${AppState.drillSummary ? ` · ${AppState.drillSummary}` : ''} · tap to restart`
+            : !hasSelectedCases
             ? 'Select cases to train'
             : 'Scramble will show up here';
     const currentScramble = escapeHtml(AppState.currentScramble?.scramble || scramblePrompt);
@@ -808,7 +831,7 @@ function renderApp() {
             <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#rail-icon-settings"/></svg>
         </button>`
         : '';
-    const scrambleAction = !hasActiveAlgset ? 'select-algset' : !hasSelectedCases ? 'select-cases' : '';
+    const scrambleAction = !hasActiveAlgset ? 'select-algset' : drillDone ? 'restart-drill' : !hasSelectedCases ? 'select-cases' : '';
     const scrambleActionClass = scrambleAction ? ' scramble-action' : '';
 
     app.innerHTML = `
@@ -826,7 +849,7 @@ function renderApp() {
                     ${userControlButton}
                 </div>
                 <div class="nav-spacer">
-                    <span class="case-count" id="caseCount">${AppState.selectedCases.length} selected</span>
+                    <span class="case-count" id="caseCount">${getCaseCountLabel()}</span>
                 </div>
             </div>
 
@@ -837,6 +860,8 @@ function renderApp() {
                     </button>
                     <div class="rail-actions">
                         ${railButton('cases', 'rail-icon-cases', 'Case selector')}
+                        ${railButton('drill', 'rail-icon-drill', 'Drill mode', AppState.settings.drillMode)}
+                        ${railButton('stats', 'rail-icon-stats', 'Case stats')}
                         ${railButton('help', 'rail-icon-help', 'Help')}
                         ${railButton('settings', 'rail-icon-settings', 'Settings')}
                         ${algsetInfoButton}
@@ -855,7 +880,7 @@ function renderApp() {
                         </div>
                         <div class="scramble-controls">
                             <button class="bar-btn" id="prevScrambleBtn" ${AppState.previousScramble ? '' : 'disabled'}>← Previous</button>
-                            <button class="bar-btn" id="unselprev" ${removeLastDisabled}>Remove last</button>
+                            <button class="bar-btn" id="unselprev" ${removeLastDisabled}>${AppState.settings.drillMode ? 'Undo last' : 'Remove last'}</button>
                             <button class="bar-btn" id="nextScrambleBtn">Next →</button>
                             <button class="hint-btn" id="hintBtn" aria-label="Show hint">
                                 <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#icon-lightbulb"/></svg>
@@ -875,6 +900,8 @@ function renderApp() {
 
             <nav class="mobilebar" id="mobilebar">
                 ${railButton('cases', 'rail-icon-cases', 'Case selector')}
+                ${railButton('drill', 'rail-icon-drill', 'Drill mode', AppState.settings.drillMode)}
+                ${railButton('stats', 'rail-icon-stats', 'Case stats')}
                 ${railButton('help', 'rail-icon-help', 'Help')}
                 ${railButton('settings', 'rail-icon-settings', 'Settings')}
                 ${algsetInfoButton}
@@ -1015,6 +1042,7 @@ function handleTrainerClick(event) {
     if (target.closest('#scrambleDisplay')) {
         const action = document.getElementById('scrambleDisplay')?.dataset.scrambleAction;
         if (action === 'select-algset') return openAlgsetSelectorModal();
+        if (action === 'restart-drill') return restartDrill();
         if (action === 'select-cases') return openCaseSelectionModal();
         return;
     }
@@ -1027,7 +1055,7 @@ function handleTrainerClick(event) {
         return;
     }
     if (target.closest('#nextScrambleBtn')) return void generateNewScramble();
-    if (target.closest('#unselprev')) return removeLastSolve();
+    if (target.closest('#unselprev')) return AppState.settings.drillMode ? undoDrillSolve() : removeLastSolve();
     if (target.closest('#hintBtn')) return openHintModal();
     if (target.closest('#rail-toggle')) {
         document.getElementById('rail')?.classList.toggle('collapsed');
@@ -1134,6 +1162,12 @@ function handleRailAction(action) {
             } else {
                 openAlgsetSelectorModal();
             }
+            break;
+        case 'drill':
+            toggleDrillMode();
+            break;
+        case 'stats':
+            openStatsModal();
             break;
         case 'help':
             openHelpModal();
@@ -1455,6 +1489,7 @@ function handleKeyUp(e) {
 }
 
 function startTimer() {
+    stackmatDriven = false; // the Stackmat handler sets it again right after if it started this solve
     AppState.timerState = 'running';
     AppState.timerStart = Date.now();
     AppState.timerElapsed = 0;
@@ -1465,9 +1500,12 @@ function startTimer() {
     requestAnimationFrame(updateTimer);
 }
 
-function stopTimer() {
+function stopTimer(elapsedOverrideMs) {
+    stackmatDriven = false;
     AppState.timerState = 'idle';
-    AppState.timerElapsed = Date.now() - AppState.timerStart;
+    AppState.timerElapsed = Number.isFinite(elapsedOverrideMs)
+        ? elapsedOverrideMs
+        : Date.now() - AppState.timerStart;
     clearInterval(AppState.timerInterval);
     const display = document.getElementById('timerDisplay');
     if (display) {
@@ -1482,11 +1520,15 @@ function stopTimer() {
             AppState.sessionTimes[AppState.activeTrainingJSON] = [];
         }
         const timeInSeconds = AppState.timerElapsed / 1000;
+        const slashes = countScrambleSlashes(AppState.currentScramble.scramble);
         AppState.sessionTimes[AppState.activeTrainingJSON].push({
             caseName: AppState.currentScramble.caseName,
-            time: timeInSeconds
+            path: AppState.currentScramble._path || '',
+            time: timeInSeconds,
+            ...(slashes === null ? {} : { slashes })
         });
         saveSessionTimes();
+        if (AppState.settings.drillMode) completeDrillCase();
     }
     void generateNewScramble();
 }
@@ -1960,7 +2002,9 @@ function renderCaseTree() {
         AppState.caseTreeExpandedByAlgset[AppState.activeTrainingJSON] = getFolderPaths(activeData);
         saveCaseTreeExpandedState();
     }
+    treeStatsIndex = buildCaseStatsIndex();
     treeContainer.innerHTML = renderTreeNode(activeData, [], 0);
+    treeStatsIndex = null;
     updateCaseSelectionModalHeight();
 }
 
@@ -2044,7 +2088,7 @@ function getTrainingNodeByPath(tree, path) {
 
 function updateSelectedCaseCountDisplay() {
     const count = document.getElementById('caseCount');
-    if (count) count.textContent = `${AppState.selectedCases.length} selected`;
+    if (count) count.textContent = getCaseCountLabel();
 }
 
 function findTreeNodeByPath(type, path) {
@@ -2110,7 +2154,9 @@ function renderTreeNode(node, path, depth = 0, options = {}) {
                                         ${isSelected ? 'checked' : ''} 
                                         onchange='toggleCaseSelection(${pathArg}, this.checked)'
                                     >
+                                    ${renderCaseLightDot(pathString, value.caseName)}
                                     <span class="tree-label">${escapeHtml(value.caseName || key)}</span>
+                                    ${renderCaseStatsButton(pathString, value.caseName)}
                                 </div>
                                 ${caseIcon ? `<div class="case-icon-row">${caseIcon}</div>` : ''}
                             </div>
@@ -2322,10 +2368,26 @@ function openSettingsModal() {
                         <span>sec</span>
                     </span>
                 </label>
+                <div class="settings-section-title">Stackmat</div>
+                <label class="settings-row">
+                    <span>Stackmat (audio jack)</span>
+                    <button class="settings-cycle-btn" type="button" id="stackmatToggleBtn" onclick="toggleStackmat()">${AppState.settings.stackmatEnabled ? 'on' : 'off'}</button>
+                </label>
+                <label class="settings-row">
+                    <span>Input</span>
+                    <select class="settings-input" id="stackmatDeviceSelect" onchange="changeStackmatDevice(this.value)">
+                        <option value="">Default input</option>
+                    </select>
+                </label>
+                <div class="settings-row settings-row-muted">
+                    <span>Status</span>
+                    <span id="stackmatStatus">${escapeHtml(stackmatStatusText)}</span>
+                </div>
             </div>
         </div>
     `;
     document.body.appendChild(modal);
+    void populateStackmatDevices();
 
     modal.addEventListener('click', (e) => {
         if (e.target === modal) {
@@ -2398,6 +2460,934 @@ window.changeCueDuration = function(value) {
         AppState.settings.startingCueDuration = numValue;
         saveSettings();
     }
+};
+
+
+// ---------------------------------------------------------------------------
+// Drill mode: every selected case is solved once. After each solve the case is
+// removed from the selection so it does not come back, until all are done.
+// Leaving drill mode puts the cases back.
+// ---------------------------------------------------------------------------
+function getCaseCountLabel() {
+    return AppState.settings.drillMode
+        ? `Drill - ${AppState.selectedCases.length} left`
+        : `${AppState.selectedCases.length} selected`;
+}
+
+function saveDrillPools() {
+    writeLocalJSON('sq1DrillPools', AppState.drillPoolByAlgset);
+}
+
+function snapshotDrillPool() {
+    const name = AppState.activeTrainingJSON;
+    if (!name) return;
+    AppState.drillPoolByAlgset[name] = AppState.selectedCases
+        .map((item) => ({ _path: item._path }))
+        .filter((item) => item._path);
+    saveDrillPools();
+}
+
+// Put the cases of the drill back into the selection (the remaining ones stay).
+function restoreDrillPool(name = AppState.activeTrainingJSON, keepPool = false) {
+    const pool = AppState.drillPoolByAlgset[name];
+    if (!Array.isArray(pool)) return;
+    const tree = getTrainingJSONData(name);
+    if (tree) {
+        const have = new Set(AppState.selectedCases.map(getSelectedCaseKey));
+        const restored = [];
+        pool.forEach((entry) => {
+            const current = getTrainingCaseByPath(tree, entry._path);
+            if (!current) return;
+            const item = { ...current, _path: entry._path, _jsonName: name };
+            if (!have.has(getSelectedCaseKey(item))) restored.push(item);
+        });
+        AppState.selectedCases = [...AppState.selectedCases, ...restored];
+    }
+    if (!keepPool) delete AppState.drillPoolByAlgset[name];
+    saveDrillPools();
+}
+
+// Runs whenever an algset becomes active, so the selection always matches the mode.
+function reconcileDrillForActiveAlgset() {
+    const name = AppState.activeTrainingJSON;
+    if (!name) return;
+    AppState.drillTimes = [];
+    AppState.drillLast = null;
+    AppState.drillComplete = false;
+    const hasPool = Array.isArray(AppState.drillPoolByAlgset[name]);
+    if (AppState.settings.drillMode) {
+        if (!hasPool) snapshotDrillPool();
+        else if (AppState.selectedCases.length === 0) AppState.drillComplete = true;
+    } else if (hasPool) {
+        restoreDrillPool(name);
+    }
+}
+
+function toggleDrillMode() {
+    if (AppState.timerState === 'running') {
+        showFloatingMessage('Finish the current solve first', 'error');
+        return AppState.settings.drillMode;
+    }
+    const enable = !AppState.settings.drillMode;
+    AppState.settings.drillMode = enable;
+    saveSettings();
+    AppState.drillTimes = [];
+    AppState.drillLast = null;
+    AppState.drillComplete = false;
+    AppState.drillSummary = '';
+    if (enable) {
+        snapshotDrillPool();
+    } else {
+        restoreDrillPool();
+        saveSelectedCases();
+    }
+    if (AppState.selectedCases.length > 0) void generateNewScramble();
+    else renderApp();
+    return enable;
+}
+
+// Called right after a solve is saved: the solved case leaves the selection.
+function completeDrillCase() {
+    const solved = AppState.currentScramble;
+    const key = getScrambleCaseKey(solved);
+    if (!key) return;
+    const solvedCase = AppState.selectedCases.find((item) => getSelectedCaseKey(item) === key);
+    if (!solvedCase) return;
+
+    const name = AppState.activeTrainingJSON;
+    const pool = AppState.drillPoolByAlgset[name];
+    if (Array.isArray(pool) && !pool.some((entry) => entry._path === solvedCase._path)) {
+        pool.push({ _path: solvedCase._path });
+        saveDrillPools();
+    }
+
+    AppState.selectedCases = AppState.selectedCases.filter((item) => getSelectedCaseKey(item) !== key);
+    AppState.drillLast = solvedCase;
+    AppState.drillTimes.push(AppState.timerElapsed / 1000);
+    saveSelectedCases();
+
+    if (AppState.selectedCases.length === 0) {
+        AppState.drillComplete = true;
+        const total = AppState.drillTimes.length;
+        const average = AppState.drillTimes.reduce((sum, t) => sum + t, 0) / total;
+        AppState.drillSummary = `${total} cases · avg ${average.toFixed(2)}s`;
+    }
+}
+
+// Put the last solved case back in the drill and drop that time from the session.
+function undoDrillSolve() {
+    const last = AppState.drillLast;
+    if (!last) {
+        renderApp();
+        return;
+    }
+    const name = AppState.activeTrainingJSON;
+    const times = AppState.sessionTimes[name];
+    if (Array.isArray(times) && times.length > 0 && times[times.length - 1].caseName === last.caseName) {
+        times.pop();
+        saveSessionTimes();
+    }
+    AppState.selectedCases = [...AppState.selectedCases, last];
+    AppState.drillTimes.pop();
+    AppState.drillLast = null;
+    AppState.drillComplete = false;
+    AppState.drillSummary = '';
+    saveSelectedCases();
+    void generateNewScramble();
+}
+
+// Start the same drill again with every case of the original selection.
+function restartDrill() {
+    restoreDrillPool(AppState.activeTrainingJSON, true);
+    AppState.drillTimes = [];
+    AppState.drillLast = null;
+    AppState.drillComplete = false;
+    AppState.drillSummary = '';
+    saveSelectedCases();
+    if (AppState.selectedCases.length > 0) void generateNewScramble();
+    else renderApp();
+}
+
+// Stackmat support
+
+let stackmat = null;
+let stackmatStatusText = 'Off';
+let stackmatPrepActive = false;
+let stackmatLastSignalUi = 0;
+
+function setStackmatStatus(text) {
+    stackmatStatusText = text;
+    const el = document.getElementById('stackmatStatus');
+    if (el) el.textContent = text;
+}
+
+function stackmatSetPrep(kind) {
+    // kind: 'preparing' | 'ready' | null
+    const display = document.getElementById('timerDisplay');
+    if (!display) return;
+    if (kind === null) {
+        if (stackmatPrepActive && AppState.timerState === 'preparing') {
+            AppState.timerState = 'idle';
+            updateTimerDisplay();
+        }
+        stackmatPrepActive = false;
+        return;
+    }
+    if (AppState.timerState === 'running') return;
+    stackmatPrepActive = true;
+    AppState.timerState = 'preparing';
+    display.className = `timer-display ${kind}`;
+    display.textContent = '0.00';
+}
+
+let stackmatLastTime = -1;
+let stackmatLastChangeAt = 0;
+let stackmatFrozenTime = -1; // time of the solve we just stopped (ignore repeats of it)
+let stackmatLastStatus = '';
+let stackmatDriven = false; // current solve was started by the Stackmat
+const STACKMAT_FROZEN_MS = 250; // a running clock that does not advance this long has stopped
+const STACKMAT_MIN_SOLVE_MS = 300; // shorter runs ended by "idle" count as false starts
+const STACKMAT_MAX_START_MS = 1500; // a real start begins near 0; anything else is a decode glitch
+const STACKMAT_MAX_JUMP_MS = 1000; // bigger jumps between packets are glitches
+
+function finishStackmatSolve(timeMs, reason = 'status') {
+    // The Stackmat display truncates to hundredths, it never rounds.
+    const truncated = Math.floor(Math.max(timeMs, 0) / 10) * 10;
+    console.debug('[stackmat] stop', reason, timeMs, '->', truncated);
+    stackmatDriven = false;
+    stackmatPrepActive = false;
+    stackmatFrozenTime = timeMs;
+    stopTimer(truncated);
+}
+
+function cancelStackmatSolve(reason) {
+    // False start (decode glitch): drop it without recording a solve.
+    console.debug('[stackmat] cancel', reason);
+    stackmatDriven = false;
+    stackmatPrepActive = false;
+    AppState.timerState = 'idle';
+    updateTimerDisplay();
+}
+
+// A solve driven by the Stackmat only ends when the Stackmat itself confirms it
+// (a stop packet, or hands on the pads, or repeated packets with a frozen time).
+// If the cable drops and packets just stop arriving, the timer keeps running and
+// resyncs with the Stackmat clock as soon as packets come back.
+function handleStackmatPacket(p) {
+    if (p.status !== stackmatLastStatus) {
+        console.debug('[stackmat] status', JSON.stringify(stackmatLastStatus), '->', JSON.stringify(p.status), 'time', p.timeMs);
+        stackmatLastStatus = p.status;
+    }
+    setStackmatStatus(`Connected (${p.status === ' ' ? 'running' : p.status})`);
+    if (AppState.selectedCases.length === 0) return;
+    const now = performance.now();
+
+    if (AppState.timerState === 'running') {
+        if (!stackmatDriven) return; // solve started with keyboard/mouse
+
+        if (p.reset) {
+            if (stackmatLastTime >= STACKMAT_MIN_SOLVE_MS) {
+                // Some models report "idle" right after the stop: it is the end of the solve.
+                finishStackmatSolve(Math.max(p.timeMs, stackmatLastTime), 'idle after run');
+            } else {
+                // Barely ran: a false start caused by a decode glitch. Drop it.
+                cancelStackmatSolve('reset right after start');
+            }
+            return;
+        }
+        if (!p.running) {
+            // S, or hands on the pads (A/C/L/R): the Stackmat stopped.
+            finishStackmatSolve(p.timeMs > 0 ? p.timeMs : Math.max(stackmatLastTime, 0), 'status');
+            return;
+        }
+        // Running packet: drop obvious decode glitches (time going backwards or jumping).
+        if (p.timeMs < stackmatLastTime || p.timeMs - stackmatLastTime > STACKMAT_MAX_JUMP_MS) {
+            console.debug('[stackmat] ignored glitch', stackmatLastTime, '->', p.timeMs);
+            return;
+        }
+        if (p.timeMs !== stackmatLastTime) {
+            stackmatLastTime = p.timeMs;
+            stackmatLastChangeAt = now;
+            // Keep the local animation in sync with the Stackmat clock.
+            AppState.timerStart = Date.now() - p.timeMs;
+        } else if (now - stackmatLastChangeAt > STACKMAT_FROZEN_MS) {
+            // Some models keep sending the "running" status with a frozen time.
+            finishStackmatSolve(p.timeMs, 'frozen');
+        }
+        return;
+    }
+
+    if (p.running) {
+        // Ignore repeats of the solve we just stopped, and starts that do not begin near 0.
+        if (p.timeMs === stackmatFrozenTime) return;
+        if (p.timeMs > STACKMAT_MAX_START_MS) return;
+        stackmatFrozenTime = -1;
+        stackmatPrepActive = false;
+        startTimer();
+        stackmatLastTime = p.timeMs;
+        stackmatLastChangeAt = now;
+        stackmatDriven = true;
+        AppState.timerStart = Date.now() - p.timeMs;
+        return;
+    }
+
+    if (p.reset) {
+        stackmatFrozenTime = -1;
+        stackmatSetPrep(null);
+        return;
+    }
+    if (p.stopped) return;
+
+    // L / R = one hand, C = both hands (not ready yet), A = ready to start.
+    if (p.status === 'A') stackmatSetPrep('ready');
+    else if (p.status === 'L' || p.status === 'R' || p.status === 'C') stackmatSetPrep('preparing');
+}
+
+async function startStackmat() {
+    if (stackmat) return true;
+    try {
+        const { Stackmat } = await import('./stackmat.js');
+        const sm = new Stackmat({
+            onPacket: handleStackmatPacket,
+            onSignal: (peak) => {
+                const now = performance.now();
+                if (now - stackmatLastSignalUi < 500) return;
+                stackmatLastSignalUi = now;
+                if (peak < 0.01) setStackmatStatus('Listening… no signal (check gain / jack)');
+                else if (stackmatStatusText.startsWith('Listening')) setStackmatStatus('Signal detected, waiting for data…');
+            }
+        });
+        await sm.start(AppState.settings.stackmatDeviceId || undefined);
+        stackmat = sm;
+        if (sm.deviceFallback) {
+            // The saved input no longer exists (device ids change); use the default one.
+            AppState.settings.stackmatDeviceId = '';
+            saveSettings();
+            const select = document.getElementById('stackmatDeviceSelect');
+            if (select) select.value = '';
+            showFloatingMessage('Saved Stackmat input not found, using the default input', 'info');
+        }
+        setStackmatStatus('Listening…');
+        // Browsers may keep audio suspended until the first user gesture.
+        const resume = () => stackmat?.resume();
+        document.addEventListener('pointerdown', resume, { once: true });
+        document.addEventListener('keydown', resume, { once: true });
+        return true;
+    } catch (error) {
+        console.error('Stackmat start failed', error);
+        AppState.settings.stackmatEnabled = false;
+        saveSettings();
+        setStackmatStatus('Error: ' + (error?.message || 'could not open audio input'));
+        const btn = document.getElementById('stackmatToggleBtn');
+        if (btn) btn.textContent = 'off';
+        showFloatingMessage('Stackmat: could not open the audio input', 'error');
+        return false;
+    }
+}
+
+function stopStackmat() {
+    stackmatDriven = false;
+    stackmat?.stop();
+    stackmat = null;
+    stackmatSetPrep(null);
+    setStackmatStatus('Off');
+}
+
+async function populateStackmatDevices() {
+    const select = document.getElementById('stackmatDeviceSelect');
+    if (!select || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+        const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+        select.innerHTML = '<option value="">Default input</option>' + devices
+            .map((d, i) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Input ${i + 1}`)}</option>`)
+            .join('');
+        select.value = AppState.settings.stackmatDeviceId || '';
+    } catch (error) {
+        console.error('Could not list audio inputs', error);
+    }
+}
+
+window.toggleStackmat = async function() {
+    const btn = document.getElementById('stackmatToggleBtn');
+    if (AppState.settings.stackmatEnabled) {
+        AppState.settings.stackmatEnabled = false;
+        saveSettings();
+        stopStackmat();
+        if (btn) btn.textContent = 'off';
+        return;
+    }
+    AppState.settings.stackmatEnabled = true;
+    saveSettings();
+    if (btn) btn.textContent = 'on';
+    if (await startStackmat()) void populateStackmatDevices();
+};
+
+window.changeStackmatDevice = async function(deviceId) {
+    AppState.settings.stackmatDeviceId = deviceId;
+    saveSettings();
+    if (stackmat) {
+        stopStackmat();
+        await startStackmat();
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Case stats: average and consistency per case.
+// Traffic light = consistency: standard deviation of the last STATS_RECENT solves of the
+// case (green <= lightGreenSd, red > lightRedSd, yellow in between). A slow case is not
+// flagged just for being slow, only for being inconsistent.
+// Solves are also tagged with the bar state of their scramble: an odd number of "/"
+// leaves the bar flipped, an even number leaves it solved.
+// Click a case to see its image and every saved time (each one can be deleted).
+// ---------------------------------------------------------------------------
+let treeStatsIndex = null; // set while the case selector renders, so each case can show its light
+let statsDetailKey = null; // case open in the stats detail view (null = list)
+let statsDetailBar = 'all'; // all | solved | flipped | unknown: times shown in the detail view
+let statsOptionsOpen = false;
+
+const STATS_RECENT = 20; // solves used to measure consistency
+const STATS_MIN_RECENT = 5; // fewer solves than this: no traffic light yet
+const BAR_MODES = ['all', 'solved', 'flipped', 'split'];
+const BAR_LABELS = { all: 'All', solved: 'Bar solved', flipped: 'Bar flipped', unknown: 'Unknown' };
+const BAR_TIPS = {
+    all: 'Every solve of the case, whatever the bar state',
+    solved: 'Scrambles with an even number of / (bar solved)',
+    flipped: 'Scrambles with an odd number of / (bar flipped)',
+    unknown: 'Solves saved before the bar state was recorded'
+};
+
+// Number of "/" in a scramble, or null when there is no real scramble (errors, empty).
+function countScrambleSlashes(text) {
+    const value = String(text || '').trim();
+    if (!value || /^(solver|error)/i.test(value)) return null;
+    return (value.match(/\//g) || []).length;
+}
+
+function getEntryBar(entry) {
+    if (!Number.isInteger(entry?.slashes)) return 'unknown';
+    return entry.slashes % 2 === 0 ? 'solved' : 'flipped';
+}
+
+function normalizeBarMode(value) {
+    if (value === 'odd') return 'flipped';
+    if (value === 'even') return 'solved';
+    return BAR_MODES.includes(value) ? value : 'all';
+}
+
+// Count, average, best, worst and consistency (sample std-dev of the last STATS_RECENT solves).
+function summarizeEntries(entries) {
+    const times = entries.map((entry) => entry.time);
+    const count = times.length;
+    const recent = times.slice(-STATS_RECENT);
+    const recentMean = recent.length ? recent.reduce((total, t) => total + t, 0) / recent.length : 0;
+    const sd = recent.length > 1
+        ? Math.sqrt(recent.reduce((total, t) => total + (t - recentMean) ** 2, 0) / (recent.length - 1))
+        : 0;
+    return {
+        count,
+        avg: count ? times.reduce((total, t) => total + t, 0) / count : 0,
+        best: count ? Math.min(...times) : 0,
+        worst: count ? Math.max(...times) : 0,
+        sd,
+        recentCount: recent.length
+    };
+}
+
+// Groups the saved times of an algset by case. Old times without a path are matched
+// by case name when that name is unique in the algset. mode: all | solved | flipped
+// (one stat per case) or split (one stat per case and bar state). Each stat keeps the
+// position of its times in the saved list (entries) so single times can be deleted.
+function buildCaseStatsIndex(name = AppState.activeTrainingJSON, mode = 'all') {
+    const result = new Map();
+    const tree = getTrainingJSONData(name);
+    const times = AppState.sessionTimes[name];
+    if (!tree || !Array.isArray(times)) return result;
+
+    const nameToPath = new Map();
+    getCasePaths(tree).forEach((path) => {
+        const caseName = getTrainingNodeByPath(tree, path)?.caseName;
+        if (caseName === undefined) return;
+        nameToPath.set(caseName, nameToPath.has(caseName) ? null : path);
+    });
+
+    const cases = new Map();
+    times.forEach((entry, index) => {
+        const time = Number(entry?.time);
+        if (!Number.isFinite(time)) return;
+        const path = entry.path && getTrainingNodeByPath(tree, entry.path)
+            ? entry.path
+            : nameToPath.get(entry.caseName) || '';
+        const key = path || `name:${entry.caseName}`;
+        let item = cases.get(key);
+        if (!item) {
+            item = { key, path, caseName: entry.caseName, entries: [] };
+            cases.set(key, item);
+        }
+        item.entries.push({ index, time, bar: getEntryBar(entry) });
+    });
+
+    const add = (key, item, entries, bar = '') => {
+        if (entries.length === 0) return;
+        result.set(key, { key, baseKey: item.key, path: item.path, caseName: item.caseName, bar, entries, ...summarizeEntries(entries) });
+    };
+    cases.forEach((item) => {
+        if (mode === 'all') add(item.key, item, item.entries);
+        else if (mode === 'split') ['solved', 'flipped'].forEach((bar) => add(`${item.key}|${bar}`, item, item.entries.filter((e) => e.bar === bar), bar));
+        else add(item.key, item, item.entries.filter((e) => e.bar === mode));
+    });
+    return result;
+}
+
+function getStatsLight(stat) {
+    if (!AppState.settings.statsLights || stat.recentCount < STATS_MIN_RECENT) return '';
+    if (stat.sd <= AppState.settings.lightGreenSd) return 'green';
+    if (stat.sd > AppState.settings.lightRedSd) return 'red';
+    return 'yellow';
+}
+
+function renderCaseLightDot(pathString, caseName) {
+    if (!treeStatsIndex) return '';
+    const stat = treeStatsIndex.get(pathString) || treeStatsIndex.get(`name:${caseName}`);
+    const light = stat ? getStatsLight(stat) : '';
+    if (!light) return '';
+    const title = `σ ${stat.sd.toFixed(2)}s (last ${stat.recentCount}) · ${stat.avg.toFixed(2)}s average · ${stat.count} solves`;
+    return `<span class="case-light case-light-${light}" title="${escapeAttribute(title)}"></span>`;
+}
+
+// Small button next to a case in the selector that opens its times (only if it has any).
+function renderCaseStatsButton(pathString, caseName) {
+    if (!treeStatsIndex) return '';
+    const stat = treeStatsIndex.get(pathString) || treeStatsIndex.get(`name:${caseName}`);
+    if (!stat) return '';
+    const title = `${stat.count} solve${stat.count === 1 ? '' : 's'} · ${stat.avg.toFixed(2)}s average. Click to see and delete times`;
+    return `<button type="button" class="tree-case-stats" data-stats-key="${escapeAttribute(stat.key)}" title="${escapeAttribute(title)}" aria-label="Show times" onclick="event.stopPropagation(); openCaseStats(this.dataset.statsKey)">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="20" x2="6" y2="11"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="18" y1="20" x2="18" y2="14"/></svg>
+    </button>`;
+}
+
+function getCaseStatsLabel(stat, tree) {
+    if (!stat.path) return stat.caseName || 'Unknown case';
+    const parts = stat.path.split('.').filter(Boolean);
+    const caseName = getTrainingNodeByPath(tree, stat.path)?.caseName || parts.at(-1);
+    return [...parts.slice(0, -1), caseName].join(' > ');
+}
+
+// Keep the timer shown on the main screen in sync after times were deleted.
+function refreshTimerAfterTimesChange() {
+    if (AppState.timerState !== 'idle') return;
+    const display = document.getElementById('timerDisplay');
+    if (display) display.textContent = getInitialTimerDisplay();
+}
+
+function renderStatsList() {
+    const list = document.getElementById('statsList');
+    const summary = document.getElementById('statsSummary');
+    if (!list || !summary) return;
+
+    const name = AppState.activeTrainingJSON;
+    const tree = getTrainingJSONData(name);
+    const mode = normalizeBarMode(AppState.settings.statsBar);
+    const rows = [...buildCaseStatsIndex(name, mode).values()];
+    const labelOf = (stat) => getCaseStatsLabel(stat, tree);
+
+    const sorters = {
+        slowest: (a, b) => b.avg - a.avg,
+        fastest: (a, b) => a.avg - b.avg,
+        consistency: (a, b) => b.sd - a.sd,
+        solves: (a, b) => b.count - a.count,
+        name: (a, b) => labelOf(a).localeCompare(labelOf(b), undefined, { numeric: true })
+    };
+    rows.sort(sorters[AppState.settings.statsSort] || sorters.slowest);
+
+    if (!name || rows.length === 0) {
+        summary.textContent = '';
+        list.innerHTML = `<div class="stats-empty">${mode === 'all'
+            ? 'No times yet for this algset. Solve a few cases and they will show up here.'
+            : 'No times for this filter yet.'}</div>`;
+        return;
+    }
+
+    const totalCases = tree ? getCasePaths(tree).length : rows.length;
+    const totalSolves = rows.reduce((sum, stat) => sum + stat.count, 0);
+    const overall = rows.reduce((sum, stat) => sum + stat.avg * stat.count, 0) / totalSolves;
+    const withoutBar = mode === 'all'
+        ? 0
+        : [...buildCaseStatsIndex(name, 'all').values()].reduce((sum, stat) => sum + stat.entries.filter((e) => e.bar === 'unknown').length, 0);
+    const caseCount = new Set(rows.map((stat) => stat.baseKey)).size;
+    summary.textContent = `${caseCount} of ${totalCases} cases · ${totalSolves} solves · avg ${overall.toFixed(2)}s`
+        + (withoutBar > 0 ? ` · ${withoutBar} older solve${withoutBar === 1 ? '' : 's'} without bar info not counted` : '');
+
+    list.innerHTML = `
+        <div class="stats-row stats-head">
+            <span>Case</span><span>Solves</span><span>Avg</span><span class="stats-sigma" title="Standard deviation of the last ${STATS_RECENT} solves">σ</span><span>Best</span>
+        </div>
+        ${rows.map((stat) => {
+            const light = getStatsLight(stat);
+            const tag = stat.bar ? `<span class="stats-tag">${BAR_LABELS[stat.bar]}</span>` : '';
+            return `
+            <div class="stats-row stats-row-click" data-key="${escapeAttribute(stat.key)}" onclick="openStatsCase(this.dataset.key)" title="Show times">
+                <span class="stats-case"><span class="case-light case-light-${light || 'none'}"></span><span class="stats-case-name">${escapeHtml(labelOf(stat))}</span>${tag}</span>
+                <span>${stat.count}</span>
+                <span>${stat.avg.toFixed(2)}</span>
+                <span class="stats-sd${light ? ` stats-sd-${light}` : ''}">${stat.count > 1 ? stat.sd.toFixed(2) : '—'}</span>
+                <span>${stat.best.toFixed(2)}</span>
+            </div>`;
+        }).join('')}
+    `;
+}
+
+async function fillStatsCaseImage(stat, tree) {
+    const missing = '<span class="stats-no-image">No image for this case</span>';
+    const el = document.getElementById('statsCaseImage');
+    if (!el) return;
+    const item = stat.path ? getTrainingCaseByPath(tree, stat.path) : null;
+    const hex = item ? getCaseIconHex(item) : '';
+    if (!hex) {
+        el.innerHTML = missing;
+        return;
+    }
+    const renderer = await ensureCaseIconRenderer();
+    const target = document.getElementById('statsCaseImage');
+    if (!target || statsDetailKey !== stat.key) return; // the view changed while loading
+    try {
+        target.innerHTML = renderer
+            ? `<span class="case-icon case-icon-both" aria-hidden="true">${renderer(hex, 68, { hideDivider: true }, -28)}</span>`
+            : missing;
+    } catch (error) {
+        console.warn('Could not render case image:', error);
+        target.innerHTML = missing;
+    }
+}
+
+function getBarGroups(stat) {
+    const groups = { all: stat.entries, solved: [], flipped: [], unknown: [] };
+    stat.entries.forEach((entry) => groups[entry.bar].push(entry));
+    return groups;
+}
+
+function renderStatsDetail(body, title) {
+    const name = AppState.activeTrainingJSON;
+    const tree = getTrainingJSONData(name);
+    const stat = buildCaseStatsIndex(name, 'all').get(statsDetailKey);
+    if (!stat) {
+        // Every time of this case was deleted: back to the list.
+        statsDetailKey = null;
+        renderStatsView();
+        return;
+    }
+    title.textContent = getCaseStatsLabel(stat, tree);
+
+    const groups = getBarGroups(stat);
+    const keys = ['all', 'solved', 'flipped', ...(groups.unknown.length > 0 ? ['unknown'] : [])];
+    if (!keys.includes(statsDetailBar)) statsDetailBar = 'all';
+    const chosen = groups[statsDetailBar];
+    const summary = summarizeEntries(chosen);
+    const light = chosen.length ? getStatsLight(summary) : '';
+
+    const chips = keys.map((key) => {
+        const group = summarizeEntries(groups[key]);
+        return `<button class="stats-chip${key === statsDetailBar ? ' active' : ''}" type="button" title="${escapeAttribute(BAR_TIPS[key])}" onclick="setStatsDetailBar('${key}')">
+            ${BAR_LABELS[key]}<small>${group.count ? `${group.count} · ${group.avg.toFixed(2)}s` : '—'}</small>
+        </button>`;
+    }).join('');
+
+    const rows = [...chosen].reverse().map((entry, i) => {
+        const tag = statsDetailBar === 'all' && entry.bar !== 'unknown'
+            ? `<span class="stats-tag">${BAR_LABELS[entry.bar]}</span>`
+            : '';
+        return `
+            <div class="stats-time-row">
+                <span class="stats-time-n">#${chosen.length - i}</span>
+                <span class="stats-time-mid"><span class="stats-time-value">${entry.time.toFixed(2)}s</span>${tag}</span>
+                <button class="stats-time-del" type="button" title="Delete this time" aria-label="Delete this time" onclick="deleteCaseTime(${entry.index})">×</button>
+            </div>`;
+    }).join('');
+
+    const deleteLabels = {
+        all: 'Delete all times of this case',
+        solved: 'Delete the bar solved times',
+        flipped: 'Delete the bar flipped times',
+        unknown: 'Delete the unknown times'
+    };
+    const kpi = (label, value, extra = '', tip = '') => `<div${tip ? ` title="${escapeAttribute(tip)}"` : ''}><span${label === 'σ' ? ' class="stats-sigma"' : ''}>${label}</span><strong${extra}>${value}</strong></div>`;
+    const has = chosen.length > 0;
+
+    body.innerHTML = `
+        <div class="stats-detail-head">
+            <button class="settings-cycle-btn" type="button" onclick="closeStatsCase()">← Back</button>
+        </div>
+        <div class="stats-case-image" id="statsCaseImage"></div>
+        <div class="stats-chips">${chips}</div>
+        <div class="stats-kpis">
+            ${kpi('Solves', summary.count)}
+            ${kpi('Average', has ? summary.avg.toFixed(2) : '—')}
+            ${kpi('σ', has && summary.count > 1 ? summary.sd.toFixed(2) : '—', light ? ` class="stats-sd-${light}"` : '', `Standard deviation of the last ${STATS_RECENT} solves`)}
+            ${kpi('Best', has ? summary.best.toFixed(2) : '—')}
+            ${kpi('Worst', has ? summary.worst.toFixed(2) : '—')}
+        </div>
+        <div class="stats-times">${rows || '<div class="stats-empty">No times in this group.</div>'}</div>
+        <div class="stats-footer">
+            <button class="stats-danger-btn" type="button" onclick="deleteCaseTimes()" ${has ? '' : 'disabled'}>${deleteLabels[statsDetailBar]}</button>
+        </div>
+    `;
+    void fillStatsCaseImage(stat, tree);
+}
+
+function renderStatsView() {
+    const body = document.getElementById('statsBody');
+    const title = document.getElementById('statsTitle');
+    if (!body || !title) return;
+    if (statsDetailKey) {
+        renderStatsDetail(body, title);
+        return;
+    }
+
+    const settings = AppState.settings;
+    const mode = normalizeBarMode(settings.statsBar);
+    const lights = settings.statsLights;
+    title.textContent = `Case stats · ${getAlgsetDisplayLabel(AppState.activeTrainingJSON)}`;
+
+    const segButtons = [
+        ['all', 'All'], ['solved', 'Solved'], ['flipped', 'Flipped'], ['split', 'Split']
+    ].map(([key, label]) => {
+        const tips = { ...BAR_TIPS, split: 'One row per case and bar state' };
+        return `<button type="button" class="stats-seg-btn${mode === key ? ' active' : ''}" title="${escapeAttribute(tips[key])}" onclick="setStatsBar('${key}')">${label}</button>`;
+    }).join('');
+
+    body.innerHTML = `
+        <div class="stats-toolbar">
+            <div class="stats-seg" role="group" aria-label="Bar state">
+                <span class="stats-seg-label">Bar</span>${segButtons}
+            </div>
+            <select class="stats-select" onchange="setStatsSort(this.value)" aria-label="Sort">
+                <option value="slowest" ${settings.statsSort === 'slowest' ? 'selected' : ''}>Slowest</option>
+                <option value="fastest" ${settings.statsSort === 'fastest' ? 'selected' : ''}>Fastest</option>
+                <option value="consistency" ${settings.statsSort === 'consistency' ? 'selected' : ''}>Least consistent</option>
+                <option value="solves" ${settings.statsSort === 'solves' ? 'selected' : ''}>Most solves</option>
+                <option value="name" ${settings.statsSort === 'name' ? 'selected' : ''}>Name</option>
+            </select>
+            <button type="button" id="statsOptionsBtn" class="stats-icon-btn${statsOptionsOpen ? ' active' : ''}" title="Traffic light and reset" aria-label="Stats options" aria-expanded="${statsOptionsOpen}" onclick="toggleStatsOptions()">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="var(--panel-bg)"/><circle cx="15" cy="17" r="2.2" fill="var(--panel-bg)"/></svg>
+            </button>
+        </div>
+        <div class="stats-options" id="statsOptions" ${statsOptionsOpen ? '' : 'hidden'}>
+            <label class="stats-opt-row">
+                <input type="checkbox" ${lights ? 'checked' : ''} onchange="setStatsLights(this.checked)">
+                <span>Traffic light by consistency <small>(σ of the last ${STATS_RECENT} solves of each case)</small></span>
+            </label>
+            <div class="stats-opt-row stats-opt-limits${lights ? '' : ' disabled'}">
+                <span class="case-light case-light-green"></span><span>σ up to</span>
+                <input type="number" class="stats-num" id="lightGreenInput" min="0" step="0.05" value="${settings.lightGreenSd}" onchange="setStatsLimit('green', this.value)" ${lights ? '' : 'disabled'}>
+                <span class="case-light case-light-red"></span><span>above</span>
+                <input type="number" class="stats-num" id="lightRedInput" min="0" step="0.05" value="${settings.lightRedSd}" onchange="setStatsLimit('red', this.value)" ${lights ? '' : 'disabled'}>
+                <span>s</span>
+                <span class="case-light case-light-yellow"></span><span>between</span>
+            </div>
+            <div class="stats-opt-row">
+                <button type="button" class="stats-danger-btn" onclick="resetStats()">Reset stats…</button>
+            </div>
+        </div>
+        <div class="stats-subbar">
+            <span class="stats-summary" id="statsSummary"></span>
+            <button type="button" class="stats-link-btn" onclick="selectRedCases()" title="Select the cases flagged red, e.g. to drill them">Select red</button>
+        </div>
+        <div class="stats-table" id="statsList"></div>
+    `;
+    renderStatsList();
+}
+
+function openStatsModal() {
+    if (document.getElementById('statsModal')) return;
+    statsDetailKey = null;
+    const modal = document.createElement('div');
+    modal.className = 'modal active';
+    modal.id = 'statsModal';
+    modal.innerHTML = `
+        <div class="modal-content settings-popup-inner stats-modal">
+            <div class="modal-header">
+                <h2 id="statsTitle">Case stats</h2>
+                <button class="close-btn" onclick="closeStatsModal()">×</button>
+            </div>
+            <div class="modal-body stats-body" id="statsBody"></div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeStatsModal();
+    });
+    renderStatsView();
+}
+
+window.openStatsModal = openStatsModal;
+
+function closeStatsModal() {
+    document.getElementById('statsModal')?.remove();
+    statsDetailKey = null;
+    // The case selector may be open underneath: refresh its lights, buttons and counter.
+    if (document.getElementById('caseTree')) {
+        const holders = [
+            document.getElementById('caseTree'),
+            ...document.querySelectorAll('.case-selection-content, .case-selection-content .modal-body')
+        ];
+        const tops = holders.map((el) => el.scrollTop);
+        renderCaseTree();
+        holders.forEach((el, i) => { el.scrollTop = tops[i]; });
+        updateSelectedCaseCountDisplay();
+    }
+}
+
+window.closeStatsModal = closeStatsModal;
+
+// Open the times of one case straight from the case selector.
+window.openCaseStats = function(key) {
+    document.getElementById('statsModal')?.remove();
+    openStatsModal();
+    window.openStatsCase(key);
+};
+
+window.openStatsCase = function(key) {
+    // In split mode a row key looks like "<case>|solved" or "<case>|flipped".
+    const cut = key.lastIndexOf('|');
+    const suffix = cut > 0 ? key.slice(cut + 1) : '';
+    const isSplitKey = suffix === 'solved' || suffix === 'flipped';
+    const mode = normalizeBarMode(AppState.settings.statsBar);
+    statsDetailKey = isSplitKey ? key.slice(0, cut) : key;
+    statsDetailBar = isSplitKey ? suffix : (mode === 'solved' || mode === 'flipped' ? mode : 'all');
+    renderStatsView();
+};
+
+window.closeStatsCase = function() {
+    statsDetailKey = null;
+    renderStatsView();
+};
+
+window.setStatsDetailBar = function(bar) {
+    statsDetailBar = bar;
+    renderStatsView();
+};
+
+window.deleteCaseTime = function(index) {
+    const name = AppState.activeTrainingJSON;
+    const times = AppState.sessionTimes[name];
+    if (!Array.isArray(times) || !times[index]) return;
+    times.splice(index, 1);
+    saveSessionTimes();
+    refreshTimerAfterTimesChange();
+    renderStatsView();
+};
+
+window.deleteCaseTimes = function() {
+    const name = AppState.activeTrainingJSON;
+    const stat = buildCaseStatsIndex(name, 'all').get(statsDetailKey);
+    if (!stat) return;
+    const chosen = getBarGroups(stat)[statsDetailBar] || stat.entries;
+    if (chosen.length === 0) return;
+    const scope = statsDetailBar === 'all' ? 'of this case' : `(${BAR_LABELS[statsDetailBar].toLowerCase()}) of this case`;
+    if (!window.confirm(`Delete the ${chosen.length} saved time${chosen.length === 1 ? '' : 's'} ${scope}? This cannot be undone.`)) return;
+    const drop = new Set(chosen.map((entry) => entry.index));
+    AppState.sessionTimes[name] = (AppState.sessionTimes[name] || []).filter((_, index) => !drop.has(index));
+    saveSessionTimes();
+    statsDetailBar = 'all';
+    refreshTimerAfterTimesChange();
+    renderStatsView();
+};
+
+// Delete every saved time of the active algset.
+window.resetStats = function() {
+    const name = AppState.activeTrainingJSON;
+    const times = AppState.sessionTimes[name];
+    if (!name || !Array.isArray(times) || times.length === 0) {
+        showFloatingMessage('There are no times to reset', 'info');
+        return;
+    }
+    const label = getAlgsetDisplayLabel(name);
+    if (!window.confirm(`Delete all ${times.length} saved times of "${label}"? This cannot be undone.`)) return;
+    AppState.sessionTimes[name] = [];
+    saveSessionTimes();
+    statsDetailKey = null;
+    refreshTimerAfterTimesChange();
+    renderStatsView();
+};
+
+window.toggleStatsOptions = function() {
+    statsOptionsOpen = !statsOptionsOpen;
+    const panel = document.getElementById('statsOptions');
+    const button = document.getElementById('statsOptionsBtn');
+    if (panel) panel.hidden = !statsOptionsOpen;
+    if (button) {
+        button.classList.toggle('active', statsOptionsOpen);
+        button.setAttribute('aria-expanded', String(statsOptionsOpen));
+    }
+};
+
+window.setStatsLights = function(enabled) {
+    AppState.settings.statsLights = Boolean(enabled);
+    saveSettings();
+    renderStatsView();
+};
+
+window.setStatsLimit = function(kind, value) {
+    const seconds = Number(value);
+    const greenInput = document.getElementById('lightGreenInput');
+    const redInput = document.getElementById('lightRedInput');
+    if (!Number.isFinite(seconds) || seconds < 0) {
+        if (greenInput) greenInput.value = AppState.settings.lightGreenSd;
+        if (redInput) redInput.value = AppState.settings.lightRedSd;
+        return;
+    }
+    // Keep green <= red: moving one limit past the other drags the other along.
+    if (kind === 'green') {
+        AppState.settings.lightGreenSd = seconds;
+        if (seconds > AppState.settings.lightRedSd) AppState.settings.lightRedSd = seconds;
+    } else {
+        AppState.settings.lightRedSd = seconds;
+        if (seconds < AppState.settings.lightGreenSd) AppState.settings.lightGreenSd = seconds;
+    }
+    saveSettings();
+    if (greenInput) greenInput.value = AppState.settings.lightGreenSd;
+    if (redInput) redInput.value = AppState.settings.lightRedSd;
+    renderStatsList();
+};
+
+window.setStatsBar = function(mode) {
+    AppState.settings.statsBar = normalizeBarMode(mode);
+    saveSettings();
+    renderStatsView();
+};
+
+window.setStatsSort = function(sort) {
+    AppState.settings.statsSort = sort;
+    saveSettings();
+    renderStatsList();
+};
+
+// Turn the red (inconsistent) cases into the current selection, e.g. to drill them.
+window.selectRedCases = function() {
+    const name = AppState.activeTrainingJSON;
+    const tree = getTrainingJSONData(name);
+    if (!name || !tree) return;
+    const mode = normalizeBarMode(AppState.settings.statsBar);
+    const redPaths = [...new Set(
+        [...buildCaseStatsIndex(name, mode).values()]
+            .filter((stat) => stat.path && getStatsLight(stat) === 'red')
+            .map((stat) => stat.path)
+    )];
+    const cases = redPaths
+        .map((path) => {
+            const current = getTrainingCaseByPath(tree, path);
+            return current ? { ...current, _path: path, _jsonName: name } : null;
+        })
+        .filter(Boolean);
+    if (cases.length === 0) {
+        showFloatingMessage('No red cases right now', 'info');
+        return;
+    }
+    AppState.selectedCases = cases;
+    AppState.drillComplete = false;
+    AppState.drillSummary = '';
+    saveSelectedCases();
+    closeStatsModal();
+    void generateNewScramble();
 };
 
 // Import JSON modal
