@@ -1,4 +1,4 @@
-import { algToHex, invertScramble, unkarnify } from '../../../vendor/draw-a-squan/scripts/parseScramble.js';
+import { algToHex, invertScramble, unkarnify } from '../../vendor/draw-a-squan/scripts/parseScramble.js';
 
 function normalizeAlgorithmInput(rawInput, mode = 'inverse') {
     const input = String(rawInput || '').trim();

@@ -46,7 +46,7 @@ const AppState = {
         drillMode: false, // Drill: each case disappears from the selection once solved
         stackmatEnabled: false, // Read a Stackmat timer through the audio input
         stackmatDeviceId: '', // Preferred audio input device ('' = browser default)
-        statsLights: true, // Traffic light = consistency of each case (std-dev of the last solves)
+        statsLights: true, // Color coding = consistency of each case (std-dev of the last solves)
         lightGreenSd: 0.3, // Std-dev (s) at or below this = green
         lightRedSd: 0.6, // Std-dev (s) above this = red (in between = yellow)
         statsSort: 'slowest', // slowest | fastest | consistency | solves | name
@@ -779,7 +779,7 @@ function trainerIconSprite() {
     return `
         <svg aria-hidden="true" style="display:none">
             <symbol id="rail-icon-drill" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
-            <symbol id="rail-icon-stats" viewBox="0 0 24 24"><line x1="6" y1="20" x2="6" y2="11"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="18" y1="20" x2="18" y2="14"/></symbol>
+            <symbol id="rail-icon-stats" viewBox="0 0 24 24"><line x1="6" y1="19" x2="6" y2="11"/><line x1="12" y1="19" x2="12" y2="5"/><line x1="18" y1="19" x2="18" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/></symbol>
             <symbol id="rail-icon-cases" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
             <symbol id="rail-icon-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1 .9-1 1.7"/><line x1="12" y1="17" x2="12" y2="17"/></symbol>
             <symbol id="rail-icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09A1.65 1.65 0 0 0 19.4 15z"/></symbol>
@@ -2342,59 +2342,94 @@ function openAlgsetInfoModal() {
 }
 
 // Settings modal
-// Settings modal
-// Settings modal
-function openSettingsModal() {
+function openSettingsModal(section = '') {
+    document.getElementById('settingsModal')?.remove();
+    const settings = AppState.settings;
     const modal = document.createElement('div');
     modal.className = 'modal active';
+    modal.id = 'settingsModal';
     modal.innerHTML = `
-        <div class="modal-content settings-popup-inner">
-            <div class="modal-header">
+        <div class="modal-content settings-popup-inner settings-modal">
+            <div class="modal-header settings-header">
                 <h2>Settings</h2>
-                <button class="close-btn" onclick="this.closest('.modal').remove()">×</button>
+                <button class="close-btn" aria-label="Close settings" onclick="this.closest('.modal').remove()">×</button>
             </div>
             <div class="modal-body settings-body">
-                <label class="settings-row">
-                    <span>Theme</span>
-                    <button class="settings-cycle-btn" type="button" onclick="cycleTheme()">${AppState.settings.theme}</button>
-                </label>
-                <label class="settings-row">
-                    <span>Starting cue</span>
-                    <span class="cue-input-wrap">
-                        <input type="number" class="settings-input cue-input" id="cueDurationInput"
-                            min="0.0" max="0.5" step="0.05"
-                            value="${AppState.settings.startingCueDuration}"
-                            onchange="changeCueDuration(this.value)">
-                        <span>sec</span>
-                    </span>
-                </label>
-                <div class="settings-section-title">Stackmat</div>
-                <label class="settings-row">
-                    <span>Stackmat (audio jack)</span>
-                    <button class="settings-cycle-btn" type="button" id="stackmatToggleBtn" onclick="toggleStackmat()">${AppState.settings.stackmatEnabled ? 'on' : 'off'}</button>
-                </label>
-                <label class="settings-row">
-                    <span>Input</span>
-                    <select class="settings-input" id="stackmatDeviceSelect" onchange="changeStackmatDevice(this.value)">
-                        <option value="">Default input</option>
-                    </select>
-                </label>
-                <div class="settings-row settings-row-muted">
-                    <span>Status</span>
-                    <span id="stackmatStatus">${escapeHtml(stackmatStatusText)}</span>
-                </div>
+                <section class="settings-card" id="settings-general">
+                    <div class="settings-card-heading"><h3>Appearance &amp; timing</h3></div>
+                    <div class="settings-row">
+                        <span>Theme</span>
+                        <button class="theme-switch" type="button" role="switch" aria-label="Dark theme" aria-checked="${settings.theme === 'dark'}" onclick="cycleTheme()">
+                            <svg class="theme-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+                            <svg class="theme-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 13.1A8.7 8.7 0 0 1 10.9 3.5a8.7 8.7 0 1 0 9.6 9.6Z"/></svg>
+                        </button>
+                    </div>
+                    <label class="settings-row">
+                        <span>Starting cue<small>Hold before starting the timer to prevent accidental starts.</small></span>
+                        <span class="settings-unit-input settings-cue-input">
+                            <input type="number" class="settings-input cue-input" id="cueDurationInput" aria-label="Starting cue in seconds" min="0.0" max="0.5" step="0.05" value="${settings.startingCueDuration}" onchange="changeCueDuration(this.value)">
+                            <span aria-hidden="true">s</span>
+                        </span>
+                    </label>
+                </section>
+                <section class="settings-card" id="settings-timer">
+                    <div class="settings-card-heading"><h3>Timer connection</h3></div>
+                    <div class="settings-row">
+                        <span>Stackmat<small>Record solves from a timer connected by audio.</small></span>
+                        <button class="settings-cycle-btn" type="button" id="stackmatToggleBtn" onclick="toggleStackmat()">${settings.stackmatEnabled ? 'on' : 'off'}</button>
+                    </div>
+                    <label class="settings-row">
+                        <span>Audio input</span>
+                        <select class="settings-input" id="stackmatDeviceSelect" onchange="changeStackmatDevice(this.value)"><option value="">Default input</option></select>
+                    </label>
+                    <div class="settings-row settings-connection-status"><span>Connection status</span><span id="stackmatStatus">${escapeHtml(stackmatStatusText)}</span></div>
+                </section>
+                <section class="settings-card" id="settings-stats">
+                    <div class="settings-card-heading"><h3>Stat settings</h3></div>
+                    <label class="settings-row settings-stats-toggle">
+                        <span>Color coding<small>Highlight case consistency using the last ${STATS_RECENT} solves.</small></span>
+                        <input type="checkbox" role="switch" ${settings.statsLights ? 'checked' : ''} onchange="setStatsLights(this.checked)">
+                    </label>
+                    <fieldset class="settings-stats-limits" id="statsLightLimits" ${settings.statsLights ? '' : 'disabled'}>
+                        <legend>Standard deviation (σ), in seconds</legend>
+                        <div class="settings-color-scale">
+                            <label class="settings-color-row">
+                                <span class="settings-color-name"><span class="case-light case-light-green" aria-hidden="true"></span>Green</span>
+                                <span class="settings-color-rule">Up to</span>
+                                <span class="settings-unit-input"><input type="number" class="stats-num" id="lightGreenInput" aria-label="Green threshold in seconds" min="0" step="0.05" value="${settings.lightGreenSd}" onchange="setStatsLimit('green', this.value)"><span aria-hidden="true">s</span></span>
+                            </label>
+                            <div class="settings-color-row">
+                                <span class="settings-color-name"><span class="case-light case-light-yellow" aria-hidden="true"></span>Yellow</span>
+                                <span class="settings-color-rule">Between</span>
+                                <span class="settings-color-range" id="statsYellowRange">${settings.lightGreenSd}–${settings.lightRedSd} s</span>
+                            </div>
+                            <label class="settings-color-row">
+                                <span class="settings-color-name"><span class="case-light case-light-red" aria-hidden="true"></span>Red</span>
+                                <span class="settings-color-rule">Above</span>
+                                <span class="settings-unit-input"><input type="number" class="stats-num" id="lightRedInput" aria-label="Red threshold in seconds" min="0" step="0.05" value="${settings.lightRedSd}" onchange="setStatsLimit('red', this.value)"><span aria-hidden="true">s</span></span>
+                            </label>
+                        </div>
+                    </fieldset>
+                </section>
             </div>
         </div>
     `;
     document.body.appendChild(modal);
     void populateStackmatDevices();
-
+    requestAnimationFrame(() => window.scrollToSettingsSection(section || 'general'));
     modal.addEventListener('click', (e) => {
-        if (e.target === modal) {
-            modal.remove();
-        }
+        if (e.target === modal) modal.remove();
     });
 }
+
+window.scrollToSettingsSection = function(section) {
+    const modal = document.getElementById('settingsModal');
+    const body = modal?.querySelector('.settings-body');
+    const target = modal?.querySelector(`#settings-${section}`);
+    if (!body || !target) return;
+    body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - 20;
+
+};
 
 function openAboutModal() {
     openHelpModal();
@@ -2446,8 +2481,8 @@ window.changeTheme = function(theme) {
     AppState.settings.theme = theme;
     saveSettings();
     applyTheme();
-    document.querySelector('.modal')?.remove();
-    openSettingsModal();
+    const toggle = document.querySelector('#settingsModal .theme-switch');
+    toggle?.setAttribute('aria-checked', String(theme === 'dark'));
 };
 
 window.cycleTheme = function() {
@@ -2833,7 +2868,7 @@ window.changeStackmatDevice = async function(deviceId) {
 
 // ---------------------------------------------------------------------------
 // Case stats: average and consistency per case.
-// Traffic light = consistency: standard deviation of the last STATS_RECENT solves of the
+// Color coding = consistency: standard deviation of the last STATS_RECENT solves of the
 // case (green <= lightGreenSd, red > lightRedSd, yellow in between). A slow case is not
 // flagged just for being slow, only for being inconsistent.
 // Solves are also tagged with the bar state of their scramble: an odd number of "/"
@@ -2843,10 +2878,9 @@ window.changeStackmatDevice = async function(deviceId) {
 let treeStatsIndex = null; // set while the case selector renders, so each case can show its light
 let statsDetailKey = null; // case open in the stats detail view (null = list)
 let statsDetailBar = 'all'; // all | solved | flipped | unknown: times shown in the detail view
-let statsOptionsOpen = false;
 
 const STATS_RECENT = 20; // solves used to measure consistency
-const STATS_MIN_RECENT = 5; // fewer solves than this: no traffic light yet
+const STATS_MIN_RECENT = 5; // fewer solves than this: no color coding yet
 const BAR_MODES = ['all', 'solved', 'flipped', 'split'];
 const BAR_LABELS = { all: 'All', solved: 'Bar solved', flipped: 'Bar flipped', unknown: 'Unknown' };
 const BAR_TIPS = {
@@ -2961,7 +2995,7 @@ function renderCaseStatsButton(pathString, caseName) {
     if (!stat) return '';
     const title = `${stat.count} solve${stat.count === 1 ? '' : 's'} · ${stat.avg.toFixed(2)}s average. Click to see and delete times`;
     return `<button type="button" class="tree-case-stats" data-stats-key="${escapeAttribute(stat.key)}" title="${escapeAttribute(title)}" aria-label="Show times" onclick="event.stopPropagation(); openCaseStats(this.dataset.statsKey)">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="20" x2="6" y2="11"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="18" y1="20" x2="18" y2="14"/></svg>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="19" x2="6" y2="11"/><line x1="12" y1="19" x2="12" y2="5"/><line x1="18" y1="19" x2="18" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/></svg>
     </button>`;
 }
 
@@ -3000,6 +3034,7 @@ function renderStatsList() {
     rows.sort(sorters[AppState.settings.statsSort] || sorters.slowest);
 
     if (!name || rows.length === 0) {
+        summary.hidden = true;
         summary.textContent = '';
         list.innerHTML = `<div class="stats-empty">${mode === 'all'
             ? 'No times yet for this algset. Solve a few cases and they will show up here.'
@@ -3014,8 +3049,15 @@ function renderStatsList() {
         ? 0
         : [...buildCaseStatsIndex(name, 'all').values()].reduce((sum, stat) => sum + stat.entries.filter((e) => e.bar === 'unknown').length, 0);
     const caseCount = new Set(rows.map((stat) => stat.baseKey)).size;
-    summary.textContent = `${caseCount} of ${totalCases} cases · ${totalSolves} solves · avg ${overall.toFixed(2)}s`
-        + (withoutBar > 0 ? ` · ${withoutBar} older solve${withoutBar === 1 ? '' : 's'} without bar info not counted` : '');
+    summary.hidden = false;
+    summary.innerHTML = `
+        <dl class="stats-overview">
+            <div><dt>Cases trained</dt><dd>${caseCount}<small> / ${totalCases}</small></dd></div>
+            <div><dt>Solves</dt><dd>${totalSolves}</dd></div>
+            <div><dt>Average</dt><dd>${overall.toFixed(2)}<small> s</small></dd></div>
+        </dl>
+        ${withoutBar > 0 ? `<p class="stats-summary-note">${withoutBar} older solve${withoutBar === 1 ? '' : 's'} without bar info not counted</p>` : ''}
+    `;
 
     list.innerHTML = `
         <div class="stats-row stats-head">
@@ -3114,7 +3156,8 @@ function renderStatsDetail(body, title) {
 
     body.innerHTML = `
         <div class="stats-detail-head">
-            <button class="settings-cycle-btn" type="button" onclick="closeStatsCase()">← Back</button>
+            <button class="stats-link-btn stats-back-btn" type="button" onclick="closeStatsCase()"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14"/></svg><span>Back</span></button>
+            <span class="stats-detail-caption">Case overview</span>
         </div>
         <div class="stats-case-image" id="statsCaseImage"></div>
         <div class="stats-chips">${chips}</div>
@@ -3125,6 +3168,7 @@ function renderStatsDetail(body, title) {
             ${kpi('Best', has ? summary.best.toFixed(2) : '—')}
             ${kpi('Worst', has ? summary.worst.toFixed(2) : '—')}
         </div>
+        <div class="stats-times-heading"><h3>Recorded times</h3><span>${chosen.length} solve${chosen.length === 1 ? '' : 's'} · newest first</span></div>
         <div class="stats-times">${rows || '<div class="stats-empty">No times in this group.</div>'}</div>
         <div class="stats-footer">
             <button class="stats-danger-btn" type="button" onclick="deleteCaseTimes()" ${has ? '' : 'disabled'}>${deleteLabels[statsDetailBar]}</button>
@@ -3137,6 +3181,7 @@ function renderStatsView() {
     const body = document.getElementById('statsBody');
     const title = document.getElementById('statsTitle');
     if (!body || !title) return;
+    body.classList.toggle('stats-detail-body', Boolean(statsDetailKey));
     if (statsDetailKey) {
         renderStatsDetail(body, title);
         return;
@@ -3144,7 +3189,6 @@ function renderStatsView() {
 
     const settings = AppState.settings;
     const mode = normalizeBarMode(settings.statsBar);
-    const lights = settings.statsLights;
     title.textContent = `Case stats · ${getAlgsetDisplayLabel(AppState.activeTrainingJSON)}`;
 
     const segButtons = [
@@ -3155,6 +3199,7 @@ function renderStatsView() {
     }).join('');
 
     body.innerHTML = `
+        <div class="stats-summary" id="statsSummary" aria-label="Training summary" aria-live="polite"></div>
         <div class="stats-toolbar">
             <div class="stats-seg" role="group" aria-label="Bar state">
                 <span class="stats-seg-label">Bar</span>${segButtons}
@@ -3166,32 +3211,15 @@ function renderStatsView() {
                 <option value="solves" ${settings.statsSort === 'solves' ? 'selected' : ''}>Most solves</option>
                 <option value="name" ${settings.statsSort === 'name' ? 'selected' : ''}>Name</option>
             </select>
-            <button type="button" id="statsOptionsBtn" class="stats-icon-btn${statsOptionsOpen ? ' active' : ''}" title="Traffic light and reset" aria-label="Stats options" aria-expanded="${statsOptionsOpen}" onclick="toggleStatsOptions()">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="var(--panel-bg)"/><circle cx="15" cy="17" r="2.2" fill="var(--panel-bg)"/></svg>
+            <button type="button" id="statsOptionsBtn" class="stats-icon-btn" title="Stat settings" onclick="closeStatsModal(); openSettingsModal('stats')">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="var(--panel-bg)"/><circle cx="15" cy="17" r="2.2" fill="var(--panel-bg)"/></svg><span>Stat settings</span>
             </button>
         </div>
-        <div class="stats-options" id="statsOptions" ${statsOptionsOpen ? '' : 'hidden'}>
-            <label class="stats-opt-row">
-                <input type="checkbox" ${lights ? 'checked' : ''} onchange="setStatsLights(this.checked)">
-                <span>Traffic light by consistency <small>(σ of the last ${STATS_RECENT} solves of each case)</small></span>
-            </label>
-            <div class="stats-opt-row stats-opt-limits${lights ? '' : ' disabled'}">
-                <span class="case-light case-light-green"></span><span>σ up to</span>
-                <input type="number" class="stats-num" id="lightGreenInput" min="0" step="0.05" value="${settings.lightGreenSd}" onchange="setStatsLimit('green', this.value)" ${lights ? '' : 'disabled'}>
-                <span class="case-light case-light-red"></span><span>above</span>
-                <input type="number" class="stats-num" id="lightRedInput" min="0" step="0.05" value="${settings.lightRedSd}" onchange="setStatsLimit('red', this.value)" ${lights ? '' : 'disabled'}>
-                <span>s</span>
-                <span class="case-light case-light-yellow"></span><span>between</span>
-            </div>
-            <div class="stats-opt-row">
-                <button type="button" class="stats-danger-btn" onclick="resetStats()">Reset stats…</button>
-            </div>
-        </div>
-        <div class="stats-subbar">
-            <span class="stats-summary" id="statsSummary"></span>
-            <button type="button" class="stats-link-btn" onclick="selectRedCases()" title="Select the cases flagged red, e.g. to drill them">Select red</button>
-        </div>
         <div class="stats-table" id="statsList"></div>
+        <div class="stats-footer stats-list-footer">
+            <button type="button" class="stats-danger-btn" onclick="resetStats()">Reset stats…</button>
+            <button type="button" class="stats-link-btn" onclick="selectRedCases()" title="Select red cases to train them">Train the red cases</button>
+        </div>
     `;
     renderStatsList();
 }
@@ -3309,20 +3337,11 @@ window.resetStats = function() {
     renderStatsView();
 };
 
-window.toggleStatsOptions = function() {
-    statsOptionsOpen = !statsOptionsOpen;
-    const panel = document.getElementById('statsOptions');
-    const button = document.getElementById('statsOptionsBtn');
-    if (panel) panel.hidden = !statsOptionsOpen;
-    if (button) {
-        button.classList.toggle('active', statsOptionsOpen);
-        button.setAttribute('aria-expanded', String(statsOptionsOpen));
-    }
-};
-
 window.setStatsLights = function(enabled) {
     AppState.settings.statsLights = Boolean(enabled);
     saveSettings();
+    const limits = document.getElementById('statsLightLimits');
+    if (limits) limits.disabled = !AppState.settings.statsLights;
     renderStatsView();
 };
 
@@ -3346,6 +3365,8 @@ window.setStatsLimit = function(kind, value) {
     saveSettings();
     if (greenInput) greenInput.value = AppState.settings.lightGreenSd;
     if (redInput) redInput.value = AppState.settings.lightRedSd;
+    const yellowRange = document.getElementById('statsYellowRange');
+    if (yellowRange) yellowRange.textContent = `${AppState.settings.lightGreenSd}–${AppState.settings.lightRedSd} s`;
     renderStatsList();
 };
 
