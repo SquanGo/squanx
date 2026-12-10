@@ -46,9 +46,12 @@ const AppState = {
         drillMode: false, // Drill: each case disappears from the selection once solved
         stackmatEnabled: false, // Read a Stackmat timer through the audio input
         stackmatDeviceId: '', // Preferred audio input device ('' = browser default)
-        statsLights: true, // Color coding = consistency of each case (std-dev of the last solves)
+        statsLights: true, // Color coding of the cases
+        statsLightMode: 'sd', // 'sd' = consistency (std-dev of the last solves), 'time' = average time
         lightGreenSd: 0.3, // Std-dev (s) at or below this = green
         lightRedSd: 0.6, // Std-dev (s) above this = red (in between = yellow)
+        lightGreenTime: 3, // Average time (s) at or below this = green
+        lightRedTime: 5, // Average time (s) above this = red (in between = yellow)
         statsSort: 'slowest', // slowest | fastest | consistency | solves | name
         statsBar: 'all' // all | solved | flipped | split: how solves are counted by bar state
     }
@@ -2387,28 +2390,18 @@ function openSettingsModal(section = '') {
                 <section class="settings-card" id="settings-stats">
                     <div class="settings-card-heading"><h3>Stat settings</h3></div>
                     <label class="settings-row settings-stats-toggle">
-                        <span>Color coding<small>Highlight case consistency using the last ${STATS_RECENT} solves.</small></span>
+                        <span>Color coding<small id="statsLightHint">${escapeHtml(getStatsLightHint())}</small></span>
                         <input type="checkbox" role="switch" ${settings.statsLights ? 'checked' : ''} onchange="setStatsLights(this.checked)">
                     </label>
+                    <label class="settings-row">
+                        <span>Color by<small>What decides green, yellow and red.</small></span>
+                        <select class="settings-input" id="statsLightModeSelect" onchange="setStatsLightMode(this.value)">
+                            <option value="sd" ${getStatsLightMode() === 'sd' ? 'selected' : ''}>Consistency (σ)</option>
+                            <option value="time" ${getStatsLightMode() === 'time' ? 'selected' : ''}>Average time</option>
+                        </select>
+                    </label>
                     <fieldset class="settings-stats-limits" id="statsLightLimits" ${settings.statsLights ? '' : 'disabled'}>
-                        <legend>Standard deviation (σ), in seconds</legend>
-                        <div class="settings-color-scale">
-                            <label class="settings-color-row">
-                                <span class="settings-color-name"><span class="case-light case-light-green" aria-hidden="true"></span>Green</span>
-                                <span class="settings-color-rule">Up to</span>
-                                <span class="settings-unit-input"><input type="number" class="stats-num" id="lightGreenInput" aria-label="Green threshold in seconds" min="0" step="0.05" value="${settings.lightGreenSd}" onchange="setStatsLimit('green', this.value)"><span aria-hidden="true">s</span></span>
-                            </label>
-                            <div class="settings-color-row">
-                                <span class="settings-color-name"><span class="case-light case-light-yellow" aria-hidden="true"></span>Yellow</span>
-                                <span class="settings-color-rule">Between</span>
-                                <span class="settings-color-range" id="statsYellowRange">${settings.lightGreenSd}–${settings.lightRedSd} s</span>
-                            </div>
-                            <label class="settings-color-row">
-                                <span class="settings-color-name"><span class="case-light case-light-red" aria-hidden="true"></span>Red</span>
-                                <span class="settings-color-rule">Above</span>
-                                <span class="settings-unit-input"><input type="number" class="stats-num" id="lightRedInput" aria-label="Red threshold in seconds" min="0" step="0.05" value="${settings.lightRedSd}" onchange="setStatsLimit('red', this.value)"><span aria-hidden="true">s</span></span>
-                            </label>
-                        </div>
+                        ${renderStatsLimitsMarkup()}
                     </fieldset>
                 </section>
             </div>
@@ -2696,7 +2689,7 @@ function finishStackmatSolve(timeMs, reason = 'status') {
 }
 
 function cancelStackmatSolve(reason) {
-    // False start (decode glitch): drop it without recording a solve.
+    // Reset or false start (decode glitch): drop the run without recording a solve.
     console.debug('[stackmat] cancel', reason);
     stackmatDriven = false;
     stackmatPrepActive = false;
@@ -2720,19 +2713,22 @@ function handleStackmatPacket(p) {
     if (AppState.timerState === 'running') {
         if (!stackmatDriven) return; // solve started with keyboard/mouse
 
+        // The Stackmat shows 0.00 after a reset, so a packet that is not "running" and carries
+        // no time means the run was cleared: cancel it and leave everything as it was. Only a
+        // packet that still carries the stopped time ends the solve and gets saved.
         if (p.reset) {
-            if (stackmatLastTime >= STACKMAT_MIN_SOLVE_MS) {
-                // Some models report "idle" right after the stop: it is the end of the solve.
-                finishStackmatSolve(Math.max(p.timeMs, stackmatLastTime), 'idle after run');
+            if (p.timeMs >= STACKMAT_MIN_SOLVE_MS) {
+                // Some models report "idle" right after the stop, with the final time.
+                finishStackmatSolve(p.timeMs, 'idle after run');
             } else {
-                // Barely ran: a false start caused by a decode glitch. Drop it.
-                cancelStackmatSolve('reset right after start');
+                cancelStackmatSolve('reset while running');
             }
             return;
         }
         if (!p.running) {
-            // S, or hands on the pads (A/C/L/R): the Stackmat stopped.
-            finishStackmatSolve(p.timeMs > 0 ? p.timeMs : Math.max(stackmatLastTime, 0), 'status');
+            // S, or hands on the pads (A/C/L/R).
+            if (p.timeMs > 0) finishStackmatSolve(p.timeMs, 'status');
+            else cancelStackmatSolve('cleared while running');
             return;
         }
         // Running packet: drop obvious decode glitches (time going backwards or jumping).
@@ -2868,9 +2864,12 @@ window.changeStackmatDevice = async function(deviceId) {
 
 // ---------------------------------------------------------------------------
 // Case stats: average and consistency per case.
-// Color coding = consistency: standard deviation of the last STATS_RECENT solves of the
-// case (green <= lightGreenSd, red > lightRedSd, yellow in between). A slow case is not
-// flagged just for being slow, only for being inconsistent.
+// Color coding has two modes (Settings > Stat settings > Color by):
+//  - consistency (default): standard deviation of the last STATS_RECENT solves of the case
+//    (green <= lightGreenSd, red > lightRedSd, yellow in between). A slow case is not
+//    flagged just for being slow, only for being inconsistent.
+//  - average time: green when the average of the case is <= lightGreenTime, red when it is
+//    > lightRedTime, yellow in between.
 // Solves are also tagged with the bar state of their scramble: an odd number of "/"
 // leaves the bar flipped, an even number leaves it solved.
 // Click a case to see its image and every saved time (each one can be deleted).
@@ -2972,11 +2971,75 @@ function buildCaseStatsIndex(name = AppState.activeTrainingJSON, mode = 'all') {
     return result;
 }
 
+function getStatsLightMode() {
+    return AppState.settings.statsLightMode === 'time' ? 'time' : 'sd';
+}
+
+// Settings keys of the limits used by the current color-coding mode.
+function getStatsLimitKeys(mode = getStatsLightMode()) {
+    return mode === 'time'
+        ? { green: 'lightGreenTime', red: 'lightRedTime' }
+        : { green: 'lightGreenSd', red: 'lightRedSd' };
+}
+
+function getStatsLightHint() {
+    return getStatsLightMode() === 'time'
+        ? 'Highlight each case by its average time.'
+        : `Highlight case consistency using the last ${STATS_RECENT} solves.`;
+}
+
+// Legend + rows of the green / yellow / red limits for the current mode.
+function renderStatsLimitsMarkup() {
+    const keys = getStatsLimitKeys();
+    const green = AppState.settings[keys.green];
+    const red = AppState.settings[keys.red];
+    const legend = getStatsLightMode() === 'time' ? 'Average time, in seconds' : 'Standard deviation (σ), in seconds';
+    return `
+        <legend>${legend}</legend>
+        <div class="settings-color-scale">
+            <label class="settings-color-row">
+                <span class="settings-color-name"><span class="case-light case-light-green" aria-hidden="true"></span>Green</span>
+                <span class="settings-color-rule">Up to</span>
+                <span class="settings-unit-input"><input type="number" class="stats-num" id="lightGreenInput" aria-label="Green threshold in seconds" min="0" step="0.05" value="${green}" onchange="setStatsLimit('green', this.value)"><span aria-hidden="true">s</span></span>
+            </label>
+            <div class="settings-color-row">
+                <span class="settings-color-name"><span class="case-light case-light-yellow" aria-hidden="true"></span>Yellow</span>
+                <span class="settings-color-rule">Between</span>
+                <span class="settings-color-range" id="statsYellowRange">${green}–${red} s</span>
+            </div>
+            <label class="settings-color-row">
+                <span class="settings-color-name"><span class="case-light case-light-red" aria-hidden="true"></span>Red</span>
+                <span class="settings-color-rule">Above</span>
+                <span class="settings-unit-input"><input type="number" class="stats-num" id="lightRedInput" aria-label="Red threshold in seconds" min="0" step="0.05" value="${red}" onchange="setStatsLimit('red', this.value)"><span aria-hidden="true">s</span></span>
+            </label>
+        </div>
+    `;
+}
+
+// Color of a case. 'sd' mode: consistency (σ of the last solves, needs STATS_MIN_RECENT).
+// 'time' mode: average time of the case (green below a time, red above another).
 function getStatsLight(stat) {
-    if (!AppState.settings.statsLights || stat.recentCount < STATS_MIN_RECENT) return '';
-    if (stat.sd <= AppState.settings.lightGreenSd) return 'green';
-    if (stat.sd > AppState.settings.lightRedSd) return 'red';
+    if (!AppState.settings.statsLights) return '';
+    const keys = getStatsLimitKeys();
+    const green = AppState.settings[keys.green];
+    const red = AppState.settings[keys.red];
+    let value;
+    if (getStatsLightMode() === 'time') {
+        if (stat.count < 1) return '';
+        value = stat.avg;
+    } else {
+        if (stat.recentCount < STATS_MIN_RECENT) return '';
+        value = stat.sd;
+    }
+    if (value <= green) return 'green';
+    if (value > red) return 'red';
     return 'yellow';
+}
+
+// CSS class that colors the number the light is based on (σ or average).
+function getStatsValueClass(light, column) {
+    const colored = (column === 'avg') === (getStatsLightMode() === 'time');
+    return light && colored ? ` stats-sd-${light}` : '';
 }
 
 function renderCaseLightDot(pathString, caseName) {
@@ -3070,8 +3133,8 @@ function renderStatsList() {
             <div class="stats-row stats-row-click" data-key="${escapeAttribute(stat.key)}" onclick="openStatsCase(this.dataset.key)" title="Show times">
                 <span class="stats-case"><span class="case-light case-light-${light || 'none'}"></span><span class="stats-case-name">${escapeHtml(labelOf(stat))}</span>${tag}</span>
                 <span>${stat.count}</span>
-                <span>${stat.avg.toFixed(2)}</span>
-                <span class="stats-sd${light ? ` stats-sd-${light}` : ''}">${stat.count > 1 ? stat.sd.toFixed(2) : '—'}</span>
+                <span class="stats-avg${getStatsValueClass(light, 'avg')}">${stat.avg.toFixed(2)}</span>
+                <span class="stats-sd${getStatsValueClass(light, 'sd')}">${stat.count > 1 ? stat.sd.toFixed(2) : '—'}</span>
                 <span>${stat.best.toFixed(2)}</span>
             </div>`;
         }).join('')}
@@ -3163,8 +3226,8 @@ function renderStatsDetail(body, title) {
         <div class="stats-chips">${chips}</div>
         <div class="stats-kpis">
             ${kpi('Solves', summary.count)}
-            ${kpi('Average', has ? summary.avg.toFixed(2) : '—')}
-            ${kpi('σ', has && summary.count > 1 ? summary.sd.toFixed(2) : '—', light ? ` class="stats-sd-${light}"` : '', `Standard deviation of the last ${STATS_RECENT} solves`)}
+            ${kpi('Average', has ? summary.avg.toFixed(2) : '—', getStatsValueClass(light, 'avg') ? ` class="${getStatsValueClass(light, 'avg').trim()}"` : '')}
+            ${kpi('σ', has && summary.count > 1 ? summary.sd.toFixed(2) : '—', getStatsValueClass(light, 'sd') ? ` class="${getStatsValueClass(light, 'sd').trim()}"` : '', `Standard deviation of the last ${STATS_RECENT} solves`)}
             ${kpi('Best', has ? summary.best.toFixed(2) : '—')}
             ${kpi('Worst', has ? summary.worst.toFixed(2) : '—')}
         </div>
@@ -3345,29 +3408,41 @@ window.setStatsLights = function(enabled) {
     renderStatsView();
 };
 
+// Switch between coloring by consistency (σ) and by average time.
+window.setStatsLightMode = function(mode) {
+    AppState.settings.statsLightMode = mode === 'time' ? 'time' : 'sd';
+    saveSettings();
+    const limits = document.getElementById('statsLightLimits');
+    if (limits) limits.innerHTML = renderStatsLimitsMarkup();
+    const hint = document.getElementById('statsLightHint');
+    if (hint) hint.textContent = getStatsLightHint();
+    renderStatsView();
+};
+
 window.setStatsLimit = function(kind, value) {
+    const keys = getStatsLimitKeys();
     const seconds = Number(value);
     const greenInput = document.getElementById('lightGreenInput');
     const redInput = document.getElementById('lightRedInput');
     if (!Number.isFinite(seconds) || seconds < 0) {
-        if (greenInput) greenInput.value = AppState.settings.lightGreenSd;
-        if (redInput) redInput.value = AppState.settings.lightRedSd;
+        if (greenInput) greenInput.value = AppState.settings[keys.green];
+        if (redInput) redInput.value = AppState.settings[keys.red];
         return;
     }
     // Keep green <= red: moving one limit past the other drags the other along.
     if (kind === 'green') {
-        AppState.settings.lightGreenSd = seconds;
-        if (seconds > AppState.settings.lightRedSd) AppState.settings.lightRedSd = seconds;
+        AppState.settings[keys.green] = seconds;
+        if (seconds > AppState.settings[keys.red]) AppState.settings[keys.red] = seconds;
     } else {
-        AppState.settings.lightRedSd = seconds;
-        if (seconds < AppState.settings.lightGreenSd) AppState.settings.lightGreenSd = seconds;
+        AppState.settings[keys.red] = seconds;
+        if (seconds < AppState.settings[keys.green]) AppState.settings[keys.green] = seconds;
     }
     saveSettings();
-    if (greenInput) greenInput.value = AppState.settings.lightGreenSd;
-    if (redInput) redInput.value = AppState.settings.lightRedSd;
+    if (greenInput) greenInput.value = AppState.settings[keys.green];
+    if (redInput) redInput.value = AppState.settings[keys.red];
     const yellowRange = document.getElementById('statsYellowRange');
-    if (yellowRange) yellowRange.textContent = `${AppState.settings.lightGreenSd}–${AppState.settings.lightRedSd} s`;
-    renderStatsList();
+    if (yellowRange) yellowRange.textContent = `${AppState.settings[keys.green]}–${AppState.settings[keys.red]} s`;
+    renderStatsView();
 };
 
 window.setStatsBar = function(mode) {
