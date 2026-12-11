@@ -2188,3 +2188,17 @@ body.theme-light .stats-select {
     .stats-detail-body .stats-kpis > div { grid-column: span 2; }
     .stats-detail-body .stats-kpis > div:nth-child(-n+2) { grid-column: span 3; }
 }
+
+
+/* Stat settings: number of solves used for the average */
+.settings-row[hidden] {
+    display: none;
+}
+
+.settings-unit-input.settings-unit-wide {
+    width: 118px;
+}
+
+.settings-unit-wide .stats-num {
+    padding-right: 56px;
+}

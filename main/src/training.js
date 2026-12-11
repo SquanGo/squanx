@@ -52,6 +52,7 @@ const AppState = {
         lightRedSd: 0.6, // Std-dev (s) above this = red (in between = yellow)
         lightGreenTime: 3, // Average time (s) at or below this = green
         lightRedTime: 5, // Average time (s) above this = red (in between = yellow)
+        lightTimeWindow: 0, // Solves used for the average in 'time' mode (0 = all of them)
         statsSort: 'slowest', // slowest | fastest | consistency | solves | name
         statsBar: 'all' // all | solved | flipped | split: how solves are counted by bar state
     }
@@ -2400,6 +2401,10 @@ function openSettingsModal(section = '') {
                             <option value="time" ${getStatsLightMode() === 'time' ? 'selected' : ''}>Average time</option>
                         </select>
                     </label>
+                    <label class="settings-row" id="statsWindowRow" ${getStatsLightMode() === 'time' ? '' : 'hidden'}>
+                        <span>Average over<small>Latest solves of each case (0 = all).</small></span>
+                        <span class="settings-unit-input settings-unit-wide"><input type="number" class="stats-num" id="lightWindowInput" aria-label="Solves used for the average (0 = all)" min="0" step="1" value="${getStatsTimeWindow()}" onchange="setStatsTimeWindow(this.value)"><span aria-hidden="true">solves</span></span>
+                    </label>
                     <fieldset class="settings-stats-limits" id="statsLightLimits" ${settings.statsLights ? '' : 'disabled'}>
                         ${renderStatsLimitsMarkup()}
                     </fieldset>
@@ -2917,6 +2922,7 @@ function summarizeEntries(entries) {
         ? Math.sqrt(recent.reduce((total, t) => total + (t - recentMean) ** 2, 0) / (recent.length - 1))
         : 0;
     return {
+        entries,
         count,
         avg: count ? times.reduce((total, t) => total + t, 0) / count : 0,
         best: count ? Math.min(...times) : 0,
@@ -2983,9 +2989,11 @@ function getStatsLimitKeys(mode = getStatsLightMode()) {
 }
 
 function getStatsLightHint() {
-    return getStatsLightMode() === 'time'
-        ? 'Highlight each case by its average time.'
-        : `Highlight case consistency using the last ${STATS_RECENT} solves.`;
+    if (getStatsLightMode() !== 'time') return `Highlight case consistency using the last ${STATS_RECENT} solves.`;
+    const windowSize = getStatsTimeWindow();
+    return windowSize > 0
+        ? `Highlight each case by the average of its last ${windowSize} solves.`
+        : 'Highlight each case by its average time (all solves).';
 }
 
 // Legend + rows of the green / yellow / red limits for the current mode.
@@ -3016,6 +3024,20 @@ function renderStatsLimitsMarkup() {
     `;
 }
 
+// How many of the latest solves the average-time mode uses (0 = all of them).
+function getStatsTimeWindow() {
+    const n = Math.floor(Number(AppState.settings.lightTimeWindow));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// Average shown for a case and used by the 'time' color mode: the latest solves only when
+// a window is set in that mode, otherwise all of them.
+function getStatsAverage(entries) {
+    const windowSize = getStatsLightMode() === 'time' ? getStatsTimeWindow() : 0;
+    const list = windowSize > 0 ? entries.slice(-windowSize) : entries;
+    return list.length ? list.reduce((total, entry) => total + entry.time, 0) / list.length : 0;
+}
+
 // Color of a case. 'sd' mode: consistency (σ of the last solves, needs STATS_MIN_RECENT).
 // 'time' mode: average time of the case (green below a time, red above another).
 function getStatsLight(stat) {
@@ -3026,7 +3048,7 @@ function getStatsLight(stat) {
     let value;
     if (getStatsLightMode() === 'time') {
         if (stat.count < 1) return '';
-        value = stat.avg;
+        value = getStatsAverage(stat.entries);
     } else {
         if (stat.recentCount < STATS_MIN_RECENT) return '';
         value = stat.sd;
@@ -3047,7 +3069,7 @@ function renderCaseLightDot(pathString, caseName) {
     const stat = treeStatsIndex.get(pathString) || treeStatsIndex.get(`name:${caseName}`);
     const light = stat ? getStatsLight(stat) : '';
     if (!light) return '';
-    const title = `σ ${stat.sd.toFixed(2)}s (last ${stat.recentCount}) · ${stat.avg.toFixed(2)}s average · ${stat.count} solves`;
+    const title = `σ ${stat.sd.toFixed(2)}s (last ${stat.recentCount}) · ${getStatsAverage(stat.entries).toFixed(2)}s average · ${stat.count} solves`;
     return `<span class="case-light case-light-${light}" title="${escapeAttribute(title)}"></span>`;
 }
 
@@ -3056,7 +3078,7 @@ function renderCaseStatsButton(pathString, caseName) {
     if (!treeStatsIndex) return '';
     const stat = treeStatsIndex.get(pathString) || treeStatsIndex.get(`name:${caseName}`);
     if (!stat) return '';
-    const title = `${stat.count} solve${stat.count === 1 ? '' : 's'} · ${stat.avg.toFixed(2)}s average. Click to see and delete times`;
+    const title = `${stat.count} solve${stat.count === 1 ? '' : 's'} · ${getStatsAverage(stat.entries).toFixed(2)}s average. Click to see and delete times`;
     return `<button type="button" class="tree-case-stats" data-stats-key="${escapeAttribute(stat.key)}" title="${escapeAttribute(title)}" aria-label="Show times" onclick="event.stopPropagation(); openCaseStats(this.dataset.statsKey)">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="19" x2="6" y2="11"/><line x1="12" y1="19" x2="12" y2="5"/><line x1="18" y1="19" x2="18" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/></svg>
     </button>`;
@@ -3088,8 +3110,8 @@ function renderStatsList() {
     const labelOf = (stat) => getCaseStatsLabel(stat, tree);
 
     const sorters = {
-        slowest: (a, b) => b.avg - a.avg,
-        fastest: (a, b) => a.avg - b.avg,
+        slowest: (a, b) => getStatsAverage(b.entries) - getStatsAverage(a.entries),
+        fastest: (a, b) => getStatsAverage(a.entries) - getStatsAverage(b.entries),
         consistency: (a, b) => b.sd - a.sd,
         solves: (a, b) => b.count - a.count,
         name: (a, b) => labelOf(a).localeCompare(labelOf(b), undefined, { numeric: true })
@@ -3124,7 +3146,7 @@ function renderStatsList() {
 
     list.innerHTML = `
         <div class="stats-row stats-head">
-            <span>Case</span><span>Solves</span><span>Avg</span><span class="stats-sigma" title="Standard deviation of the last ${STATS_RECENT} solves">σ</span><span>Best</span>
+            <span>Case</span><span>Solves</span><span${getStatsLightMode() === 'time' && getStatsTimeWindow() > 0 ? ` title="Average of the latest ${getStatsTimeWindow()} solves"` : ''}>Avg</span><span class="stats-sigma" title="Standard deviation of the last ${STATS_RECENT} solves">σ</span><span>Best</span>
         </div>
         ${rows.map((stat) => {
             const light = getStatsLight(stat);
@@ -3133,7 +3155,7 @@ function renderStatsList() {
             <div class="stats-row stats-row-click" data-key="${escapeAttribute(stat.key)}" onclick="openStatsCase(this.dataset.key)" title="Show times">
                 <span class="stats-case"><span class="case-light case-light-${light || 'none'}"></span><span class="stats-case-name">${escapeHtml(labelOf(stat))}</span>${tag}</span>
                 <span>${stat.count}</span>
-                <span class="stats-avg${getStatsValueClass(light, 'avg')}">${stat.avg.toFixed(2)}</span>
+                <span class="stats-avg${getStatsValueClass(light, 'avg')}">${getStatsAverage(stat.entries).toFixed(2)}</span>
                 <span class="stats-sd${getStatsValueClass(light, 'sd')}">${stat.count > 1 ? stat.sd.toFixed(2) : '—'}</span>
                 <span>${stat.best.toFixed(2)}</span>
             </div>`;
@@ -3226,7 +3248,7 @@ function renderStatsDetail(body, title) {
         <div class="stats-chips">${chips}</div>
         <div class="stats-kpis">
             ${kpi('Solves', summary.count)}
-            ${kpi('Average', has ? summary.avg.toFixed(2) : '—', getStatsValueClass(light, 'avg') ? ` class="${getStatsValueClass(light, 'avg').trim()}"` : '')}
+            ${kpi('Average', has ? getStatsAverage(chosen).toFixed(2) : '—', getStatsValueClass(light, 'avg') ? ` class="${getStatsValueClass(light, 'avg').trim()}"` : '', getStatsLightMode() === 'time' && getStatsTimeWindow() > 0 ? `Average of the latest ${getStatsTimeWindow()} solves` : '')}
             ${kpi('σ', has && summary.count > 1 ? summary.sd.toFixed(2) : '—', getStatsValueClass(light, 'sd') ? ` class="${getStatsValueClass(light, 'sd').trim()}"` : '', `Standard deviation of the last ${STATS_RECENT} solves`)}
             ${kpi('Best', has ? summary.best.toFixed(2) : '—')}
             ${kpi('Worst', has ? summary.worst.toFixed(2) : '—')}
@@ -3414,6 +3436,20 @@ window.setStatsLightMode = function(mode) {
     saveSettings();
     const limits = document.getElementById('statsLightLimits');
     if (limits) limits.innerHTML = renderStatsLimitsMarkup();
+    const windowRow = document.getElementById('statsWindowRow');
+    if (windowRow) windowRow.hidden = getStatsLightMode() !== 'time';
+    const hint = document.getElementById('statsLightHint');
+    if (hint) hint.textContent = getStatsLightHint();
+    renderStatsView();
+};
+
+// How many of the latest solves of each case the average-time mode uses (0 = all).
+window.setStatsTimeWindow = function(value) {
+    const n = Math.floor(Number(value));
+    AppState.settings.lightTimeWindow = Number.isFinite(n) && n > 0 ? n : 0;
+    saveSettings();
+    const input = document.getElementById('lightWindowInput');
+    if (input) input.value = AppState.settings.lightTimeWindow;
     const hint = document.getElementById('statsLightHint');
     if (hint) hint.textContent = getStatsLightHint();
     renderStatsView();
